@@ -24,12 +24,11 @@ public class ClaudeCode implements Agent {
     private OpenAIClient client;
     private LanguageServerClient lspClient;
 
-
     public ClaudeCode() {
         this(null);
     }
 
-    public ClaudeCode (LanguageServerClient lspClient) {
+    public ClaudeCode(LanguageServerClient lspClient) {
         apiKey = System.getenv("OPENROUTER_API_KEY");
         baseUrl = System.getenv("OPENROUTER_BASE_URL");
 
@@ -49,7 +48,7 @@ public class ClaudeCode implements Agent {
     }
 
     private ChatCompletionCreateParams.Builder createParamBuilder(String prompt) {
-        return  ChatCompletionCreateParams.builder()
+        return ChatCompletionCreateParams.builder()
                 .model(MODEL)
                 .addTool(new Read().toChatCompletionTool())
                 .addTool(new Write().toChatCompletionTool())
@@ -58,6 +57,7 @@ public class ClaudeCode implements Agent {
                 .addTool(new LSP().toChatCompletionTool())
                 .addSystemMessage(prompt);
     }
+
     public void run(String prompt) {
         prompt = prompt.trim();
 
@@ -70,60 +70,67 @@ public class ClaudeCode implements Agent {
             System.out.println(result);
         }
     }
+
     private String runAgentLoop(ChatCompletionCreateParams.Builder paramsBuilder) {
         while (true) {
             ChatCompletion response = client.chat().completions().create(paramsBuilder.build());
-            if (response.choices().isEmpty()) {
+            List<ChatCompletion.Choice> choices = response.choices().get();
+            if (choices.isEmpty()) {
                 throw new RuntimeException("no choices in response");
             }
 
-            ChatCompletion.Choice choice = response.choices().getFirst();
-            ChatCompletionMessage message = choice.message();
+            ChatCompletion.Choice choice = choices.getFirst();
+            ChatCompletionMessage message = choice.message().get();
             paramsBuilder.addMessage(message);
 
-            if (ChatCompletion.Choice.FinishReason.TOOL_CALLS.equals(choice.finishReason())) {
+            ChatCompletion.Choice.FinishReason finishReason = choice.finishReason().orElse(null);
+            if (ChatCompletion.Choice.FinishReason.TOOL_CALLS.equals(finishReason)) {
                 List<ChatCompletionMessageToolCall> toolCalls = message.toolCalls().orElse(null);
                 if (toolCalls == null || toolCalls.isEmpty()) {
                     throw new IllegalStateException("no tool calls found in the message");
                 }
                 for (ChatCompletionMessageToolCall toolCall : toolCalls) {
                     try {
+                        ChatCompletionMessageFunctionToolCall fnToolCall = toolCall.function().get();
+                        ChatCompletionMessageFunctionToolCall.Function fn = fnToolCall.function().get();
+                        String toolCallId = fnToolCall.id().get();
                         paramsBuilder.addMessage(
                                 ChatCompletionToolMessageParam.builder()
-                                        .content(executeFunction(toolCall.function().get().function()))
-                                        .toolCallId(toolCall.function().get().id())
+                                        .content(executeFunction(fn))
+                                        .toolCallId(toolCallId)
                                         .build()
                         );
                     } catch (Exception e) {
                         e.printStackTrace();
                     }
                 }
-            }
-            else if (ChatCompletion.Choice.FinishReason.STOP.equals(choice.finishReason())) {
+            } else if (ChatCompletion.Choice.FinishReason.STOP.equals(finishReason)) {
                 return message.content().orElse("");
             }
         }
     }
+
     private String runSubagent(String skillPrompt) {
         ChatCompletionCreateParams.Builder subagentBuilder = createParamBuilder(skillPrompt);
         return runAgentLoop(subagentBuilder);
     }
+
     private void addSkillMessages(String prompt, ChatCompletionCreateParams.Builder builder) {
         List<String> content = loadSkills(prompt);
         content.forEach(builder::addUserMessage);
     }
+
     private List<String> loadSkills(String prompt) {
         String[] parts = prompt.split("\\s+");
 
         List<String> skills = new ArrayList<>();
         StringBuilder arguments = new StringBuilder();
         boolean expanding = true;
-        for (String str: parts) {
+        for (String str : parts) {
             var skill = str.startsWith("/") ? str.substring(1) : str;
             if (skillLoader.isSkill(skill) && expanding) {
                 skills.add(skill);
-            }
-            else {
+            } else {
                 expanding = false;
                 arguments.append(str).append(" ");
             }
@@ -168,21 +175,27 @@ public class ClaudeCode implements Agent {
     }
 
     private String executeFunction(ChatCompletionMessageFunctionToolCall.Function fun) throws JsonProcessingException {
-        Tool tool = switch (fun.name()) {
-            case "Read" -> mapper.readValue(fun.arguments(), Read.class);
-            case "Write" -> mapper.readValue(fun.arguments(), Write.class);
-            case "Bash" -> mapper.readValue(fun.arguments(), Bash.class);
+        String name = fun.name().get();
+        String arguments = fun.arguments().get();
+        Tool tool = switch (name) {
+            case "Read" -> mapper.readValue(arguments, Read.class);
+            case "Write" -> {
+                Write write = mapper.readValue(arguments, Write.class);
+                write.setLspClient(this.lspClient);
+                yield write;
+            }
+            case "Bash" -> mapper.readValue(arguments, Bash.class);
             case "Skill" -> {
-                Skill skill = mapper.readValue(fun.arguments(), Skill.class);
+                Skill skill = mapper.readValue(arguments, Skill.class);
                 skill.setSubAgentRunner(this::runSubagent);
-                yield  skill;
+                yield skill;
             }
             case "LSP" -> {
-                LSP lsp = mapper.readValue(fun.arguments(), LSP.class);
+                LSP lsp = mapper.readValue(arguments, LSP.class);
                 lsp.setLspClient(this.lspClient);
                 yield lsp;
             }
-            default -> throw new IllegalArgumentException("Unsupported function " + fun.name());
+            default -> throw new IllegalArgumentException("Unsupported function " + name);
         };
         return tool.execute().toString();
     }

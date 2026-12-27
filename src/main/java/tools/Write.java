@@ -2,8 +2,8 @@ package tools;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.openai.core.JsonValue;
+import lsp.LanguageServerClient;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -16,6 +16,8 @@ public class Write extends Tool {
     @JsonProperty("content")
     private String content;
 
+    private transient LanguageServerClient lspClient;
+
     public Write() {
         super(
                 "Write",
@@ -25,12 +27,22 @@ public class Write extends Tool {
         );
     }
 
+    public void setLspClient(LanguageServerClient lspClient) {
+        this.lspClient = lspClient;
+    }
+
     @Override
     public String execute() {
         try {
-            Files.writeString(Path.of(filePath), content);
+            Path targetPath = Path.of(filePath);
+            Files.writeString(targetPath, content);
+
+            if (lspClient != null && lspClient.supportsFile(targetPath)) {
+                lspClient.syncDocument(filePath, content);
+            }
+
             return content;
-        } catch (IOException e) {
+        } catch (Exception e) {
             throw new RuntimeException(e);
         }
     }
@@ -49,4 +61,3 @@ public class Write extends Tool {
         );
     }
 }
-

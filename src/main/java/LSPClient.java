@@ -14,18 +14,19 @@ import java.util.concurrent.ConcurrentHashMap;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lsp.Action;
+import lsp.LanguageServerClient;
+import lsp.payloads.notifications.DidChange;
 import lsp.payloads.notifications.DidOpen;
 import lsp.payloads.requests.Definition;
+import lsp.payloads.requests.Position;
 import lsp.payloads.requests.References;
 import lsp.payloads.requests.TextDocumentIdentifier;
-import lsp.payloads.requests.Position;
 import lsp.response.Location;
-import lsp.LanguageServerClient;
 
 public final class LSPClient implements LanguageServerClient {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private final Set<String> openedUris = ConcurrentHashMap.newKeySet();
+    private final Map<String, Integer> documentVersions = new ConcurrentHashMap<>();
 
     private final String url;
     private final HttpClient client = HttpClient.newHttpClient();
@@ -62,14 +63,13 @@ public final class LSPClient implements LanguageServerClient {
         Path file = workingDir.resolve(filePath).normalize();
         String uri = file.toUri().toASCIIString();
 
-        sendNotificationDidOpen(file, uri);
+        ensureDocumentOpened(file, uri);
 
         String rawResponse = sendDefinitionRequest(uri, line - 1, character - 1);
         return formatDefinitionResult(workingDir, rawResponse);
     }
 
     private String sendDefinitionRequest(String uri, int zeroBasedLine, int zeroBasedChar) throws Exception {
-
         Definition payload = Definition.builder()
                 .params(Definition.DefinitionParams.builder()
                         .textDocument(TextDocumentIdentifier.builder()
@@ -85,8 +85,18 @@ public final class LSPClient implements LanguageServerClient {
         return call(Action.REQUEST, MAPPER.writeValueAsString(payload));
     }
 
-    private void sendNotificationDidOpen(Path file, String uri) throws Exception {
-        if (openedUris.contains(uri)) return;
+    private void ensureDocumentOpened(Path file, String uri) throws Exception {
+        if (documentVersions.containsKey(uri)) {
+            return;
+        }
+        String content = Files.readString(file);
+        sendNotificationDidOpen(file, uri, content);
+    }
+
+    private void sendNotificationDidOpen(Path file, String uri, String content) throws Exception {
+        if (documentVersions.containsKey(uri)) {
+            return;
+        }
 
         String fileName = file.getFileName().toString();
         int dotIndex = fileName.lastIndexOf('.');
@@ -101,12 +111,13 @@ public final class LSPClient implements LanguageServerClient {
                                 .uri(uri)
                                 .languageId(languageId)
                                 .version(1)
-                                .text(Files.readString(file))
+                                .text(content)
                                 .build())
                         .build())
                 .build();
+
         call(Action.NOTIFY, MAPPER.writeValueAsString(payload));
-        openedUris.add(uri);
+        documentVersions.put(uri, 1);
     }
 
     private String formatDefinitionResult(Path workingDir, String rawResponse) throws Exception {
@@ -130,7 +141,7 @@ public final class LSPClient implements LanguageServerClient {
         Path file = workingDir.resolve(filePath).normalize();
         String uri = file.toUri().toASCIIString();
 
-        sendNotificationDidOpen(file, uri);
+        ensureDocumentOpened(file, uri);
 
         References payload = References.builder()
                 .params(References.ReferenceParams.builder()
@@ -187,5 +198,39 @@ public final class LSPClient implements LanguageServerClient {
         }
 
         return sb.toString();
+    }
+
+    @Override
+    public boolean supportsFile(Path file) {
+        if (extensionToLanguage == null || extensionToLanguage.isEmpty()) {
+            return false;
+        }
+        String fileName = file.getFileName().toString();
+        int dotIndex = fileName.lastIndexOf('.');
+        if (dotIndex < 0) {
+            return false;
+        }
+        return extensionToLanguage.containsKey(fileName.substring(dotIndex));
+    }
+
+    @Override
+    public void syncDocument(String filePath, String content) throws Exception {
+        Path workingDir = Path.of("").toAbsolutePath().normalize();
+        Path targetFile = workingDir.resolve(filePath).normalize();
+        String uri = targetFile.toUri().toASCIIString();
+
+        Integer currentVersion = documentVersions.get(uri);
+        if (currentVersion == null) {
+            sendNotificationDidOpen(targetFile, uri, content);
+        } else {
+            int nextVersion = currentVersion + 1;
+            sendNotificationDidChange(uri, nextVersion, content);
+            documentVersions.put(uri, nextVersion);
+        }
+    }
+
+    private String sendNotificationDidChange(String uri, int version, String content) throws Exception {
+        DidChange payload = DidChange.of(uri, version, content);
+        return call(Action.NOTIFY, MAPPER.writeValueAsString(payload));
     }
 }
