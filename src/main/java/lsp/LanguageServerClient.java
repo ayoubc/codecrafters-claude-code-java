@@ -11,6 +11,14 @@ public interface LanguageServerClient {
     String findReferences(String filePath, int line, int character) throws Exception;
     void syncDocument(String filePath, String content) throws Exception;
 
+    default String notifications(int after, int timeoutMs) throws Exception {
+        return call("notifications", "{\"after\":" + after + ",\"timeoutMs\":" + timeoutMs + "}");
+    }
+
+    default Integer documentVersion(String uri) {
+        return null;
+    }
+
     default boolean supportsFile(Path file) {
         return true;
     }

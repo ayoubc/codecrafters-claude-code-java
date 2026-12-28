@@ -201,6 +201,23 @@ public final class LSPClient implements LanguageServerClient {
     }
 
     @Override
+    public Integer documentVersion(String uri) {
+        if (uri == null) {
+            return null;
+        }
+        Integer direct = documentVersions.get(uri);
+        if (direct != null) {
+            return direct;
+        }
+        try {
+            Path normalized = Path.of(URI.create(uri)).toAbsolutePath().normalize();
+            return documentVersions.get(normalized.toUri().toASCIIString());
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    @Override
     public boolean supportsFile(Path file) {
         if (extensionToLanguage == null || extensionToLanguage.isEmpty()) {
             return false;
